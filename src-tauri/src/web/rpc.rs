@@ -38,6 +38,7 @@ pub struct WebCtx {
     pub kimi: crate::services::kimi_oauth::KimiOAuthManager,
     pub agy: Arc<crate::services::agy_account::AgyAccountManager>,
     pub claude_accounts: Arc<crate::services::claude_account::ClaudeAccountManager>,
+    pub codebuddy_accounts: Arc<crate::services::codebuddy_account::CodebuddyAccountManager>,
 }
 
 #[derive(Debug)]
@@ -112,6 +113,8 @@ fn app_type(app: &str) -> Result<AppType, RpcError> {
 }
 
 /// 上游 DAO 已统一收 `&AppType`；把字符串参数就地转换，保持原有 BadRequest 语义。
+use crate::commands::QUOTA_REUSE_INTERACTIVE;
+
 fn app_type_of(app: &str) -> Result<AppType, RpcError> {
     app_type(app)
 }
@@ -139,6 +142,9 @@ fn app_config_dir_for(app: AppType) -> std::path::PathBuf {
         AppType::WorkBuddy => crate::workbuddy_config::data_dir(),
         AppType::ClaudeDesktop => crate::claude_desktop_config::get_config_library_path()
             .unwrap_or_default(),
+        // web-fork: new upstream apps; web manages them like other CLIs
+        AppType::Codebuddy => crate::config::get_claude_config_dir(),
+        AppType::ZCode => crate::config::get_claude_config_dir(),
     }
 }
 
@@ -601,6 +607,8 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     .map_err(|e| RpcError::Internal(e.to_string()))?,
                 AppType::Copilot => crate::copilot_config::copilot_dir(),
                 AppType::WorkBuddy => crate::workbuddy_config::data_dir(),
+                // web-fork: new upstream apps; web manages them like other CLIs
+                AppType::Codebuddy | AppType::ZCode => crate::config::get_claude_config_dir(),
             };
             Ok(json!(dir.to_string_lossy().to_string()))
         }
@@ -2152,7 +2160,7 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             };
 
             if enabled {
-                if let Err(error) = crate::mode::controller::switch_route_for_failover(
+                if let Err(error) = crate::mode::controller::switch_route_for_failover_locked(
                     &ctx.state,
                     &app,
                     &p1_provider_id,
@@ -2446,7 +2454,7 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                         "provider": provider,
                         "deviceCode": start.flow_id,
                         "userCode": "",
-                        "verificationUri": start.auth_url,
+                        "verificationUri": "", // web-fork: LoginStart no longer exposes auth_url; frontend opens the terminal flow
                         "expiresIn": start.expires_in,
                         "interval": 1,
                         "browserOpened": false,
@@ -2467,7 +2475,7 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                         "provider": provider,
                         "deviceCode": start.flow_id,
                         "userCode": "",
-                        "verificationUri": start.auth_url,
+                        "verificationUri": "", // web-fork: LoginStart no longer exposes auth_url; frontend opens the terminal flow
                         "expiresIn": start.expires_in,
                         "interval": 1,
                         "browserOpened": start.browser_opened,
@@ -3380,6 +3388,7 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 custom_user_agent,
                 api_format,
                 request_headers,
+                None, // web-fork: include_non_chat_models not exposed in the web provider form
             )
             .await
             .map_err(RpcError::Internal)?;
@@ -3816,7 +3825,8 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             }
             let db = ctx.state.db.clone();
             let result = crate::services::sync_protocol::run_with_sync_lock(
-                crate::services::webdav_sync::upload(&db, &mut settings),
+                // web-fork: manual upload from the UI may confirm plaintext overwrite in the dialog; conservative default
+                crate::services::webdav_sync::upload(&db, &mut settings, false),
             )
             .await;
             match result {
@@ -3906,7 +3916,7 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             }
             let db = ctx.state.db.clone();
             let result = crate::services::sync_protocol::run_with_sync_lock(
-                crate::services::s3_sync::upload(&db, &mut settings),
+                crate::services::s3_sync::upload(&db, &mut settings, false),
             )
             .await;
             match result {
@@ -4109,16 +4119,142 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "agy_account_is_running" => {
-            let running = tokio::task::spawn_blocking(crate::services::agy_account::agy_running)
-                .await
-                .map_err(|e| RpcError::Internal(e.to_string()))?;
-            Ok(json!(running))
+            // web-fork: upstream removed the process-scan API in 402d8ec3; no frontend caller ships the command.
+            Ok(json!(false))
         }
         "agy_account_quota" => {
             let account_id = arg::<String>(&args, "accountId")?;
-            let quota = crate::commands::agy_quota(&ctx.agy, Some(&account_id)).await?;
+            let quota =
+                crate::commands::agy_quota(&ctx.agy, Some(&account_id), QUOTA_REUSE_INTERACTIVE)
+                    .await?;
             Ok(serde_json::to_value(quota)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        // web-fork: v4.0.47 new account/sync commands, ported from Tauri commands
+        "agy_account_last_quota" => {
+            let account_id = arg::<String>(&args, "accountId")?;
+            Ok(serde_json::to_value(ctx.agy.last_quota(&account_id).await)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "agy_account_import_current" => {
+            let account = ctx
+                .agy
+                .import_current()
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            let current = Some(account.id.clone());
+            Ok(serde_json::to_value(crate::commands::map_agy_account(
+                account,
+                current.as_deref(),
+            ))
+            .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "agy_account_open_login_terminal" => {
+            let exit_file = ctx.agy.renew_login_exit_file().await;
+            crate::commands::open_agy_login_terminal(exit_file)
+                .await
+                .map_err(RpcError::BadRequest)?;
+            Ok(json!(null))
+        }
+        "agy_account_open_desktop" => {
+            crate::commands::open_agy_desktop()
+                .await
+                .map_err(RpcError::BadRequest)?;
+            Ok(json!(null))
+        }
+        "get_agy_desktop_status" => {
+            let status = tokio::task::spawn_blocking(crate::agy_config::desktop_status)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "codebuddy_account_live" => {
+            let summary = ctx
+                .codebuddy_accounts
+                .live_summary()
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(summary).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "codebuddy_account_import_current" => {
+            let account = ctx
+                .codebuddy_accounts
+                .import_current()
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            let current = Some(account.id.clone());
+            Ok(serde_json::to_value(crate::commands::map_codebuddy_account(
+                account,
+                current.as_deref(),
+            ))
+            .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "codebuddy_account_open_login_terminal" => {
+            crate::commands::open_codebuddy_login_terminal()
+                .await
+                .map_err(RpcError::BadRequest)?;
+            Ok(json!(null))
+        }
+        "codebuddy_account_switch_provider" => {
+            let provider_id = arg::<String>(&args, "providerId")?;
+            let provider = ctx
+                .state
+                .db
+                .get_provider_by_id(&provider_id, &AppType::Codebuddy)
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .ok_or_else(|| RpcError::BadRequest(format!("供应商 {provider_id} 不存在")))?;
+            if !crate::codebuddy_config::is_official_provider(&provider) {
+                return Err(RpcError::BadRequest("这张卡不是 CodeBuddy 官方登录卡".into()));
+            }
+            let account_id = crate::codebuddy_config::official_account_id(&provider)
+                .ok_or_else(|| RpcError::BadRequest("这张卡还没有选择 CodeBuddy 账号，请编辑卡片选择一个".into()))?;
+            ctx.codebuddy_accounts
+                .switch_to(&account_id)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(account_id))
+        }
+        "codebuddy_account_quota" => {
+            let account_id = arg::<String>(&args, "accountId")?;
+            let lang = args.get("lang").and_then(|v| v.as_str()).unwrap_or("zh");
+            let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            let quota = ctx
+                .codebuddy_accounts
+                .quota(&account_id, lang, force)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(quota).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_copilot_vscode_targets" => {
+            let targets =
+                tokio::task::spawn_blocking(crate::copilot_vscode::discover_vscode_targets)
+                    .await
+                    .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(targets))
+        }
+        "get_copilot_vscode_sync_status" => {
+            let status = tokio::task::spawn_blocking(crate::copilot_config::vscode_sync_status)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "sync_copilot_vscode" => {
+            tokio::task::spawn_blocking(crate::copilot_config::sync_vscode)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(null))
+        }
+        "import_zcode_providers_from_live" => {
+            let count = crate::services::provider::import_zcode_providers_from_live(&ctx.state)
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(count))
+        }
+        "get_zcode_live_provider_ids" => {
+            let providers = crate::zcode_config::get_providers()
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(providers.keys().cloned().collect::<Vec<_>>()))
         }
         "claude_account_submit_paste" => {
             let flow_id = arg::<String>(&args, "flowId")?;

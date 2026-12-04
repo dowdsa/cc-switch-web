@@ -326,6 +326,10 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
     let claude_accounts = Arc::new(
         crate::services::claude_account::ClaudeAccountManager::new(config_dir.clone()),
     );
+    // web-fork: CodeBuddy 官方账号管理器（与桌面版同一构造方式）
+    let codebuddy_accounts = Arc::new(crate::services::codebuddy_account::CodebuddyAccountManager::new(
+        config_dir.clone(),
+    ));
     {
         let db = state.db.clone();
         let data_dir = config_dir.clone();
@@ -346,6 +350,7 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
         kimi,
         agy,
         claude_accounts,
+        codebuddy_accounts,
     });
 
     server::serve(ctx, options).await
