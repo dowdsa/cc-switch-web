@@ -39,6 +39,7 @@ pub struct WebCtx {
     pub agy: Arc<crate::services::agy_account::AgyAccountManager>,
     pub claude_accounts: Arc<crate::services::claude_account::ClaudeAccountManager>,
     pub codebuddy_accounts: Arc<crate::services::codebuddy_account::CodebuddyAccountManager>,
+    pub qoder_auth: crate::commands::QoderAuthState,
 }
 
 #[derive(Debug)]
@@ -145,6 +146,7 @@ fn app_config_dir_for(app: AppType) -> std::path::PathBuf {
         // web-fork: new upstream apps; web manages them like other CLIs
         AppType::Codebuddy => crate::config::get_claude_config_dir(),
         AppType::ZCode => crate::config::get_claude_config_dir(),
+        AppType::Qoder => crate::qoder_config::data_dir(crate::settings::QoderEdition::default()),
     }
 }
 
@@ -609,6 +611,9 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 AppType::WorkBuddy => crate::workbuddy_config::data_dir(),
                 // web-fork: new upstream apps; web manages them like other CLIs
                 AppType::Codebuddy | AppType::ZCode => crate::config::get_claude_config_dir(),
+                AppType::Qoder => {
+                    crate::qoder_config::data_dir(crate::settings::QoderEdition::default())
+                }
             };
             Ok(json!(dir.to_string_lossy().to_string()))
         }
@@ -4124,9 +4129,14 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         }
         "agy_account_quota" => {
             let account_id = arg::<String>(&args, "accountId")?;
-            let quota =
-                crate::commands::agy_quota(&ctx.agy, Some(&account_id), QUOTA_REUSE_INTERACTIVE)
-                    .await?;
+            let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+            let quota = crate::commands::agy_quota(
+                &ctx.agy,
+                Some(&account_id),
+                QUOTA_REUSE_INTERACTIVE,
+                force,
+            )
+            .await?;
             Ok(serde_json::to_value(quota)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
@@ -4256,6 +4266,61 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
             Ok(json!(providers.keys().cloned().collect::<Vec<_>>()))
         }
+        // web-fork: v4.0.49 Qoder account suite + agy paste ported from Tauri commands
+        "agy_account_submit_paste" => {
+            let flow_id = arg::<String>(&args, "flowId")?;
+            let value = arg::<String>(&args, "value")?;
+            ctx.agy
+                .submit_paste(&flow_id, &value)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(null))
+        }
+        "get_qoder_auth_status" => {
+            let status = crate::commands::account_status(crate::qoder_config::current_edition()).await;
+            Ok(serde_json::to_value(status.map_err(|e| RpcError::Internal(e.to_string()))?)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "start_qoder_login" => {
+            let account_id = optional_arg::<String>(&args, "accountId")?;
+            let id = crate::commands::start_qoder_login_web(&ctx.qoder_auth, account_id).await?;
+            Ok(json!(id))
+        }
+        "poll_qoder_login" => {
+            let flow_id = arg::<String>(&args, "flowId")?;
+            let progress = crate::commands::poll_qoder_login_web(&ctx.qoder_auth, &flow_id).await?;
+            Ok(serde_json::to_value(progress).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "cancel_qoder_login" => {
+            let flow_id = arg::<String>(&args, "flowId")?;
+            crate::commands::cancel_qoder_login_web(&ctx.qoder_auth, &flow_id).await?;
+            Ok(json!(null))
+        }
+        "import_current_qoder_account" => {
+            let status = crate::commands::import_current_qoder_account_web(&ctx.qoder_auth).await?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "use_qoder_account" => {
+            let account_id = arg::<String>(&args, "accountId")?;
+            let status = crate::commands::use_qoder_account_web(&ctx.qoder_auth, &account_id).await?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "delete_qoder_account" => {
+            let account_id = arg::<String>(&args, "accountId")?;
+            let status = crate::commands::delete_qoder_account_web(&ctx.qoder_auth, &ctx.state, &account_id).await?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "set_qoder_default_model" => {
+            let provider_id = arg::<String>(&args, "providerId")?;
+            let model = optional_arg::<String>(&args, "model")?;
+            crate::services::provider::ProviderService::set_qoder_default(
+                &ctx.state,
+                &provider_id,
+                model.as_deref(),
+            )
+            .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(null))
+        }
         "claude_account_submit_paste" => {
             let flow_id = arg::<String>(&args, "flowId")?;
             let pasted = arg::<String>(&args, "pasted")?;
@@ -4295,10 +4360,11 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             Ok(serde_json::to_value(status)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
-        "dsh_account_status" => Ok(serde_json::to_value(
-            crate::services::dsh_account::status().await?,
-        )
-        .map_err(|e| RpcError::Internal(e.to_string()))?),
+        "dsh_account_status" => {
+            let remote = args.get("remote").and_then(|v| v.as_bool()).unwrap_or(false);
+            Ok(serde_json::to_value(crate::services::dsh_account::status(remote).await?)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
         "dsh_account_sign_out" => {
             crate::services::dsh_account::sign_out().await?;
             Ok(json!(null))
@@ -4317,8 +4383,11 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             crate::services::dsh_account::cancel_login(&flow_id);
             Ok(json!(null))
         }
-        "kimi_oauth_status" => Ok(serde_json::to_value(ctx.kimi.status().await?)
-            .map_err(|e| RpcError::Internal(e.to_string()))?),
+        "kimi_oauth_status" => {
+            let identify = args.get("identify").and_then(|v| v.as_bool()).unwrap_or(true);
+            Ok(serde_json::to_value(ctx.kimi.status(identify).await?)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
         "kimi_oauth_start" => {
             let region = arg::<crate::services::kimi_oauth::KimiRegion>(&args, "region")?;
             let account_id = optional_arg::<String>(&args, "accountId")?;
