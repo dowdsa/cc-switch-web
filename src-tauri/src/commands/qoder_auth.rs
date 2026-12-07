@@ -180,7 +180,7 @@ impl QoderAuthStatus {
     }
 }
 
-async fn account_status(app: QoderEdition) -> Result<QoderAuthStatus, String> {
+pub(crate) async fn account_status(app: QoderEdition) -> Result<QoderAuthStatus, String> {
     let root = qoder_accounts::absolute_root(app)?;
     let before = qoder_accounts::capture(&root, app)?;
     let mut status = native_status(app, &root, false).await?;
@@ -230,6 +230,14 @@ pub async fn use_qoder_account(
     state: State<'_, QoderAuthState>,
     account_id: String,
 ) -> Result<QoderAuthStatus, String> {
+    use_qoder_account_inner(&state, &account_id).await
+}
+
+pub(crate) async fn use_qoder_account_inner(
+    state: &QoderAuthState,
+    account_id: &str,
+) -> Result<QoderAuthStatus, String> {
+    let account_id = account_id.to_string();
     let app = qoder_config::current_edition();
     let _guard = state.accounts.lock().await;
     // Preserve the latest native login, including refreshed credentials, before switching.
@@ -287,6 +295,15 @@ pub async fn delete_qoder_account(
     app_state: State<'_, crate::store::AppState>,
     account_id: String,
 ) -> Result<QoderAuthStatus, String> {
+    delete_qoder_account_inner(&state, &app_state, &account_id).await
+}
+
+pub(crate) async fn delete_qoder_account_inner(
+    state: &QoderAuthState,
+    app_state: &crate::store::AppState,
+    account_id: &str,
+) -> Result<QoderAuthStatus, String> {
+    let account_id = account_id.to_string();
     let app = qoder_config::current_edition();
     let _guard = state.accounts.lock().await;
     account_status(app).await?;
@@ -458,6 +475,13 @@ pub async fn start_qoder_login(
     state: State<'_, QoderAuthState>,
     account_id: Option<String>,
 ) -> Result<String, String> {
+    start_qoder_login_inner(&state, account_id).await
+}
+
+pub(crate) async fn start_qoder_login_inner(
+    state: &QoderAuthState,
+    account_id: Option<String>,
+) -> Result<String, String> {
     let app = qoder_config::current_edition();
     let mut flows = state.flows.lock().await;
     flows.retain(|_, flow| {
@@ -479,7 +503,8 @@ pub async fn start_qoder_login(
         account_status(app).await?;
         let root = qoder_accounts::absolute_root(app)?;
         let scope = qoder_accounts::scope(app, &root);
-        let expected = AccountStore::load()?.credential(&scope, &account_id)?;
+        let expected =
+            AccountStore::load()?.credential(&scope, &account_id)?;
         let was_current = qoder_accounts::capture(&root, app)?.as_ref() == Some(&expected);
         Some(Reauthentication {
             scope,
@@ -534,9 +559,16 @@ pub async fn poll_qoder_login(
     state: State<'_, QoderAuthState>,
     flow_id: String,
 ) -> Result<QoderLoginProgress, String> {
+    poll_qoder_login_inner(&state, &flow_id).await
+}
+
+pub(crate) async fn poll_qoder_login_inner(
+    state: &QoderAuthState,
+    flow_id: &str,
+) -> Result<QoderLoginProgress, String> {
     let flows = state.flows.lock().await;
     let flow = flows
-        .get(&flow_id)
+        .get(flow_id)
         .ok_or("Qoder login expired or was cancelled")?;
     let result = flow.progress.borrow().clone();
     Ok(result)
@@ -547,8 +579,15 @@ pub async fn cancel_qoder_login(
     state: State<'_, QoderAuthState>,
     flow_id: String,
 ) -> Result<(), String> {
+    cancel_qoder_login_inner(&state, &flow_id).await
+}
+
+pub(crate) async fn cancel_qoder_login_inner(
+    state: &QoderAuthState,
+    flow_id: &str,
+) -> Result<(), String> {
     let mut flows = state.flows.lock().await;
-    if let Some(flow) = flows.remove(&flow_id) {
+    if let Some(flow) = flows.remove(flow_id) {
         // Keep the edition reserved until the original child is reaped.
         flow.cancelled.store(true, Ordering::Release);
         let _ = flow.cancel.send(());
@@ -561,6 +600,12 @@ pub async fn cancel_qoder_login(
 #[tauri::command]
 pub async fn import_current_qoder_account(
     state: State<'_, QoderAuthState>,
+) -> Result<QoderAuthStatus, String> {
+    import_current_qoder_account_inner(&state).await
+}
+
+pub(crate) async fn import_current_qoder_account_inner(
+    state: &QoderAuthState,
 ) -> Result<QoderAuthStatus, String> {
     let app = qoder_config::current_edition();
     let _guard = state.accounts.lock().await;
@@ -715,4 +760,47 @@ mod tests {
         assert!(!parse_status(br#"{"logged_in":false}"#).unwrap().logged_in);
         assert!(parse_status(b"invalid output").is_err());
     }
+}
+
+
+// web-fork wrappers: the web RPC owns no tauri State; expose the same flows over
+// the plain manager struct (QoderAuthState is Default and self-contained).
+
+pub(crate) async fn start_qoder_login_web(
+    state: &QoderAuthState,
+    account_id: Option<String>,
+) -> Result<String, String> {
+    start_qoder_login_inner(state, account_id).await
+}
+
+pub(crate) async fn poll_qoder_login_web(
+    state: &QoderAuthState,
+    flow_id: &str,
+) -> Result<QoderLoginProgress, String> {
+    poll_qoder_login_inner(state, flow_id).await
+}
+
+pub(crate) async fn cancel_qoder_login_web(state: &QoderAuthState, flow_id: &str) -> Result<(), String> {
+    cancel_qoder_login_inner(state, flow_id).await
+}
+
+pub(crate) async fn import_current_qoder_account_web(
+    state: &QoderAuthState,
+) -> Result<QoderAuthStatus, String> {
+    import_current_qoder_account_inner(&state).await
+}
+
+pub(crate) async fn use_qoder_account_web(
+    state: &QoderAuthState,
+    account_id: &str,
+) -> Result<QoderAuthStatus, String> {
+    use_qoder_account_inner(state, account_id).await
+}
+
+pub(crate) async fn delete_qoder_account_web(
+    state: &QoderAuthState,
+    app_state: &crate::store::AppState,
+    account_id: &str,
+) -> Result<QoderAuthStatus, String> {
+    delete_qoder_account_inner(state, app_state, account_id).await
 }
