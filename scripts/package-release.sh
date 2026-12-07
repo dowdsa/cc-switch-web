@@ -77,13 +77,15 @@ build_arm64() {
   mkdir -p "$STAGE_ROOT/arm64" "$DIST_DIR/.cargo-cache"
   # cargo registry/target 缓存挂在 dist-release/.cargo-cache，重复打包不用重下重编
   docker run --rm \
-    -v "$REPO_DIR/src-tauri:/src/src-tauri" \
+    -v "$REPO_DIR:/src" \
+    -v "$REPO_DIR/dist-web:/src/dist-web" \
     -v "$STAGE_ROOT/arm64:/out" \
     -v "$DIST_DIR/.cargo-cache/registry:/usr/local/cargo/registry" \
     -v "$DIST_DIR/.cargo-cache/git:/usr/local/cargo/git" \
     -v "$DIST_DIR/.cargo-cache/target:/src/src-tauri/target-arm64" \
     -e TARGETS=aarch64-unknown-linux-gnu \
     -e CARGO_TARGET_DIR=/src/src-tauri/target-arm64 \
+    -e RUSTUP_TOOLCHAIN=stable \
     ccsw-build:latest
   # build.sh 输出到 /out/<triple>/cc-switch，摊平到 stage 根
   [ -f "$STAGE_ROOT/arm64/aarch64-unknown-linux-gnu/cc-switch" ] \
