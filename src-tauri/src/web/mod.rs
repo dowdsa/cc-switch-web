@@ -352,6 +352,7 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
         agy,
         claude_accounts,
         codebuddy_accounts,
+        qoder_auth: crate::commands::QoderAuthState::default(),
     });
 
     server::serve(ctx, options).await
