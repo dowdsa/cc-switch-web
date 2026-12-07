@@ -1,4 +1,5 @@
 mod auth;
+mod embedded;
 mod events;
 mod rpc;
 mod server;

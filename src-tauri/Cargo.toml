@@ -27,7 +27,7 @@ test = false
 default = []
 test-hooks = []
 # Browser-served mode: `cc-switch --web`. Keeps the desktop build unchanged.
-web = ["dep:argon2", "dep:env_logger", "tower-http/fs", "axum/multipart"]
+web = ["dep:argon2", "dep:env_logger", "tower-http/fs", "axum/multipart", "dep:rust-embed", "dep:mime_guess"]
 
 [build-dependencies]
 tauri-build = { version = "2.4.0", features = [] }
@@ -68,6 +68,8 @@ tower-http = { version = "0.6", optional = true, default-features = false, featu
 hyper = { version = "1.0", features = ["full"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1", "client-legacy"] }
 hyper-rustls = { version = "0.27", features = ["http1", "tls12", "ring", "webpki-tokio"] }
+rust-embed = { version = "8", optional = true, default-features = false, features = ["debug-embed", "compression", "mime-guess"] }
+mime_guess = { version = "2", optional = true }
 http = "1"
 http-body-util = "0.1"
 httparse = "1"

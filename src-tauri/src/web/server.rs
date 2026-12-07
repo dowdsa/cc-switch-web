@@ -17,7 +17,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
-use tower_http::services::{ServeDir, ServeFile};
 
 use crate::web::auth::AuthError;
 use crate::web::rpc::{self, WebCtx};
@@ -41,6 +40,7 @@ struct AuthedUser {
 }
 
 pub async fn serve(ctx: Arc<WebCtx>, options: WebOptions) -> Result<(), String> {
+    let fallback_dist_dir = options.dist_dir.clone();
     let index_path = options.dist_dir.join("index.html");
     if !index_path.exists() {
         log::warn!(
@@ -84,13 +84,12 @@ pub async fn serve(ctx: Arc<WebCtx>, options: WebOptions) -> Result<(), String> 
         .fallback(api_not_found)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024));
 
-    let index = state.options.dist_dir.join("index.html");
-    let static_files = ServeDir::new(&state.options.dist_dir)
-        .not_found_service(ServeFile::new(index));
-
     let app = Router::new()
         .nest("/api", api)
-        .fallback_service(static_files)
+        .fallback_service(axum::routing::any(move |request: axum::extract::Request| {
+            let dist_dir = fallback_dist_dir.clone();
+            async move { crate::web::embedded::static_fallback(&dist_dir, request).await }
+        }))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers,
