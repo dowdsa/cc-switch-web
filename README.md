@@ -115,6 +115,38 @@ CC Switch was originally a desktop app. This project brings the same provider ma
 
 ## 📦 Quick start
 
+### Install the latest release (recommended)
+
+Installs the newest dual-arch package, listens on `0.0.0.0`, registers a
+systemd unit with boot autostart, and prints the admin account, password setup
+and access address (`http://<server-ip>:8787`).
+
+```bash
+# curl
+curl -fsSL https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh | sudo bash
+
+# wget
+wget -qO- https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh | sudo bash
+```
+
+Optional environment variables: `PORT` (default 8787), `HOST` (default
+`0.0.0.0`), `CCSWITCH_WEB_USER` (default `root`), `INSTALL_DIR` (default
+`/opt/cc-switch`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh \
+  | sudo PORT=9000 CCSWITCH_WEB_USER=ccswitch bash
+```
+
+The frontend is embedded in the binary, so no Node/Rust/Nginx is needed. Only
+the WebKit runtime:
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-0 libgtk-3-0   # Ubuntu/Debian
+```
+
+### Build from source
+
 Requirements: Linux x64, Node.js 20+, Rust (see `rust-toolchain.toml`), GTK/WebKit dependencies. See [DEPLOY.md](./DEPLOY.md) for the full guide (Chinese).
 
 ```bash
@@ -134,13 +166,7 @@ sudo HOST=0.0.0.0 PORT=8787 \
   bash deploy/install.sh
 ```
 
-On first start, a one-time setup token is generated. Use it to create the admin account:
-
-```bash
-cat ~/.cc-switch/web/setup-token
-```
-
-Service management:
+Service management (both methods):
 
 ```bash
 systemctl status cc-switch-web
@@ -148,7 +174,8 @@ systemctl restart cc-switch-web
 journalctl -u cc-switch-web -f
 ```
 
-Update: `git pull && sudo bash deploy/install.sh` (database and login state are preserved).
+Update: `git pull && sudo bash deploy/install.sh` (database and login state are preserved),
+or re-run the one-line installer to move to the newest release.
 
 ## 🏗 Architecture
 
