@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CC Switch Web 一键安装：下载最新 release、按 0.0.0.0 监听安装、注册 systemd
-# 开机自启，并打印访问地址与首次初始化令牌。
+# 开机自启；自动创建 admin 账号（随机密码），并打印账号、密码、IP 和端口。
 #
 #   curl -fsSL https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh | sudo bash
 #   wget -qO-  https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh | sudo bash
