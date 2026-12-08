@@ -118,8 +118,8 @@ CC Switch was originally a desktop app. This project brings the same provider ma
 ### Install the latest release (recommended)
 
 Installs the newest dual-arch package, listens on `0.0.0.0`, registers a
-systemd unit with boot autostart, and prints the admin account, password setup
-and access address (`http://<server-ip>:8787`).
+systemd unit with boot autostart, creates the `admin` account with a generated
+password, and prints the account, password, IP and port.
 
 ```bash
 # curl
