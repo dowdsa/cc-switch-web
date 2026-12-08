@@ -86,6 +86,7 @@ build_arm64() {
     -e TARGETS=aarch64-unknown-linux-gnu \
     -e CARGO_TARGET_DIR=/src/src-tauri/target-arm64 \
     -e RUSTUP_TOOLCHAIN=stable \
+    -e JOBS="$JOBS" \
     ccsw-build:latest
   # build.sh 输出到 /out/<triple>/cc-switch，摊平到 stage 根
   [ -f "$STAGE_ROOT/arm64/aarch64-unknown-linux-gnu/cc-switch" ] \
