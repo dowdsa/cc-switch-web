@@ -113,6 +113,33 @@ CC Switch 原本是桌面应用。本项目把同一套供应商管理与路由�
 
 ## 📦 快速开始
 
+### 一键安装最新版（推荐）
+
+自动下载最新双架构包，监听 `0.0.0.0`，注册 systemd 并设置开机自启；安装结束会打印管理员账号、密码设置方式和访问地址（`http://<服务器IP>:8787`）。
+
+```bash
+# curl
+curl -fsSL https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh | sudo bash
+
+# wget
+wget -qO- https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh | sudo bash
+```
+
+可选环境变量：`PORT`（默认 8787）、`HOST`（默认 `0.0.0.0`）、`CCSWITCH_WEB_USER`（默认 `root`）、`INSTALL_DIR`（默认 `/opt/cc-switch`）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dowdsa/cc-switch-web/main/install.sh \
+  | sudo PORT=9000 CCSWITCH_WEB_USER=ccswitch bash
+```
+
+前端已嵌入二进制，无需 Node/Rust/Nginx，只需 WebKit 运行库：
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-0 libgtk-3-0   # Ubuntu/Debian
+```
+
+### 从源码构建
+
 环境要求：Linux x64、Node.js 20+、Rust（以 `rust-toolchain.toml` 为准）、GTK/WebKit 依赖。完整说明见 [DEPLOY.md](../DEPLOY.md)。
 
 ```bash
@@ -132,13 +159,7 @@ sudo HOST=0.0.0.0 PORT=8787 \
   bash deploy/install.sh
 ```
 
-首次启动会生成一次性初始化令牌，用它创建管理员账号：
-
-```bash
-cat ~/.cc-switch/web/setup-token
-```
-
-服务管理：
+服务管理（两种方式通用）：
 
 ```bash
 systemctl status cc-switch-web
@@ -146,7 +167,7 @@ systemctl restart cc-switch-web
 journalctl -u cc-switch-web -f
 ```
 
-升级：`git pull && sudo bash deploy/install.sh`，数据库与登录状态保留。
+升级：`git pull && sudo bash deploy/install.sh`，数据库与登录状态保留；或重新执行一键安装脚本升级到最新 release。
 
 ## 🏗 架构
 
