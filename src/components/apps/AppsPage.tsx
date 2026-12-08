@@ -103,6 +103,18 @@ import {
   type ToolName,
 } from "./useToolManagement";
 
+/**
+ * WorkBuddy、ZCode 没有命令可探。「接入」看配置文件在不在；「装没装」认应用本体或配置文件：
+ * 装了没打开过时还没有配置文件，装在别处（或 Linux 上）时查不到应用本体。
+ */
+async function getDesktopAppStatus(app: "workbuddy" | "zcode") {
+  const [config, appFound] = await Promise.all([
+    settingsApi.getConfigStatus(app),
+    settingsApi.isDesktopAppInstalled(app),
+  ]);
+  return { connected: config.exists, installed: config.exists || appFound };
+}
+
 /** 安装来源的显示名：只标认得出的，认不出（system）就不标，免得标错。 */
 const SOURCE_LABEL: Record<string, string> = {
   homebrew: "Homebrew",
@@ -256,13 +268,12 @@ export function AppsPage() {
   const { data: workbuddyStatus, isPending: isWorkbuddyStatusPending } =
     useQuery({
       queryKey: ["config-status", "workbuddy"],
-      queryFn: () => settingsApi.getConfigStatus("workbuddy"),
+      queryFn: () => getDesktopAppStatus("workbuddy"),
       staleTime: 30_000,
     });
-  // ZCode 是桌面应用，自己负责更新；用配置目录在不在判断「装没装」
   const { data: zcodeStatus, isPending: isZcodeStatusPending } = useQuery({
     queryKey: ["config-status", "zcode"],
-    queryFn: () => settingsApi.getConfigStatus("zcode"),
+    queryFn: () => getDesktopAppStatus("zcode"),
     staleTime: 30_000,
   });
   const {
@@ -281,12 +292,13 @@ export function AppsPage() {
     if (row.kind === "desktop") {
       return isDesktopStatusPending ? null : Boolean(desktopStatus?.installed);
     }
-    // WorkBuddy 同样没有命令可探，按配置目录（~/.workbuddy）在不在判断
     if (row.kind === "workbuddy") {
-      return isWorkbuddyStatusPending ? null : Boolean(workbuddyStatus?.exists);
+      return isWorkbuddyStatusPending
+        ? null
+        : Boolean(workbuddyStatus?.installed);
     }
     if (row.kind === "zcode") {
-      return isZcodeStatusPending ? null : Boolean(zcodeStatus?.exists);
+      return isZcodeStatusPending ? null : Boolean(zcodeStatus?.installed);
     }
     const info = tools.toolVersionByName.get(row.tool);
     const report = tools.installReports?.[row.tool];
@@ -523,7 +535,7 @@ export function AppsPage() {
         name={<span className="truncate">{APP_DISPLAY_NAME.zcode}</span>}
         version={
           <span className="inline-flex items-center gap-1 text-caption text-fg-2">
-            {zcodeStatus?.exists
+            {zcodeStatus?.connected
               ? t("appsPage.desktopConnected")
               : t("appsPage.desktopNotConnected")}
             <HelpTip title={APP_DISPLAY_NAME.zcode} align="end">
@@ -540,7 +552,7 @@ export function AppsPage() {
         name={<span className="truncate">{APP_DISPLAY_NAME.workbuddy}</span>}
         version={
           <span className="inline-flex items-center gap-1 text-caption text-fg-2">
-            {workbuddyStatus?.exists
+            {workbuddyStatus?.connected
               ? t("appsPage.desktopConnected")
               : t("appsPage.desktopNotConnected")}
             <HelpTip title={APP_DISPLAY_NAME.workbuddy} align="end">
@@ -976,9 +988,11 @@ function ToolRow({
   const isBusy = tools.busyTools.has(tool);
   const busyAction = tools.busyTools.get(tool);
   const canUninstall = isToolPresent(info, report);
+  // 安装报告只枚举本机路径，不能据此判断 WSL 中是否已安装。
+  const hasLocalInstall = Boolean(defaultInstall) && info?.env_type !== "wsl";
   const action: Exclude<ToolLifecycleAction, "uninstall"> | null =
     (busyAction !== "uninstall" ? busyAction : undefined) ??
-    (isVersionLoading || broken
+    (isVersionLoading || broken || (!info?.version && hasLocalInstall)
       ? null
       : !info?.version
         ? "install"
@@ -1018,7 +1032,7 @@ function ToolRow({
       {t("appsPage.notRunnable")}
     </span>
   ) : (
-    <span className="text-caption text-fg-2">{t("common.notInstalled")}</span>
+    <span className="text-caption text-fg-2">{t("appsPage.notDetected")}</span>
   );
 
   const actionButton = action ? (
@@ -1199,7 +1213,22 @@ function ToolRow({
       }
       meta={meta}
       version={version}
-      action={actionButton}
+      action={
+        <>
+          {!info?.version && !isBusy && (
+            <Button
+              variant="neutral"
+              size="compact"
+              onClick={() => void tools.retryToolDetection(tool)}
+              disabled={isVersionLoading}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              {t("common.retry")}
+            </Button>
+          )}
+          {actionButton}
+        </>
+      }
       visibility={visibility}
       menu={
         (canUninstall || busyAction === "uninstall") && (
