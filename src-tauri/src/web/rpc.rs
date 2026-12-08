@@ -4321,6 +4321,32 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             .map_err(|e| RpcError::Internal(e.to_string()))?;
             Ok(json!(null))
         }
+        // web-fork: v4.0.50 desktop/gateway detection commands
+        "is_desktop_app_installed" => {
+            let app = arg::<String>(&args, "app")?;
+            let product_name = match app_type(&app)? {
+                AppType::WorkBuddy => "WorkBuddy",
+                AppType::ZCode => "ZCode",
+                other => {
+                    return Err(RpcError::BadRequest(format!(
+                        "{} 不支持桌面应用检测",
+                        other.as_str()
+                    )))
+                }
+            };
+            let installed = tokio::task::spawn_blocking(move || {
+                crate::desktop_app::is_installed(product_name)
+            })
+            .await
+            .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(installed))
+        }
+        "get_agy_admin_gateway_path" => {
+            let path = tokio::task::spawn_blocking(crate::agy_config::admin_gateway_path)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(path.map(|p| p.to_string_lossy().into_owned())))
+        }
         "claude_account_submit_paste" => {
             let flow_id = arg::<String>(&args, "flowId")?;
             let pasted = arg::<String>(&args, "pasted")?;
