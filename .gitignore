@@ -31,3 +31,10 @@ copilot-api
 .history
 CODEBUDDY.md
 mainWindow.js
+
+# AOCI cognition assets: local-only, never committed
+aoci.txt
+aoci.code.txt
+aoci.meta.txt
+aoci.database.txt
+.aoci/
