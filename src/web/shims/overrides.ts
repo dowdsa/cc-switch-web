@@ -81,7 +81,7 @@ export async function maybeOverride(
       return { handled: true };
     case "update_tray_menu":
     case "open_app_config_folder":
-    case "open_config_folder":
+    case "open_prompt_folder":
     case "open_cc_switch_skills_dir":
     case "open_skill_dir":
     case "open_workspace_directory":
