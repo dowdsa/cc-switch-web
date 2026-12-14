@@ -752,6 +752,10 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             McpService::toggle_app(&ctx.state, &server_id, app_type(&app)?, enabled)?;
             Ok(json!(null))
         }
+        "scan_unmanaged_mcp_servers" => Ok(serde_json::to_value(
+            McpService::scan_unmanaged(&ctx.state)?,
+        )
+        .map_err(|e| RpcError::Internal(e.to_string()))?),
         "import_mcp_from_apps" => {
             Ok(json!(McpService::import_from_all_apps(&ctx.state)?))
         }
