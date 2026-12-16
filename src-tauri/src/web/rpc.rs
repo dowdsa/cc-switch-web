@@ -1057,6 +1057,8 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         }
         "get_config_status" => {
             let app = arg::<String>(&args, "app")?;
+            let workbuddy_edition: Option<crate::workbuddy_config::WorkBuddyEdition> =
+                optional_arg(&args, "workbuddyEdition")?;
             let status = match app_type(&app)? {
                 AppType::Claude => {
                     let s = crate::config::get_claude_config_status();
@@ -1082,6 +1084,14 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                             .to_string_lossy()
                             .into_owned(),
                     )
+                }
+                AppType::WorkBuddy => {
+                    let dir = workbuddy_edition
+                        .map(crate::workbuddy_config::data_dir_for)
+                        .unwrap_or_else(crate::workbuddy_config::data_dir);
+                    let exists = dir.join("models.json").exists()
+                        || crate::workbuddy_config::dir_has_workbuddy_data(&dir);
+                    (exists, dir.to_string_lossy().into_owned())
                 }
                 app_ty => {
                     let dir = app_config_dir_for(app_ty);
@@ -3796,9 +3806,18 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         "probe_tool_installations" | "list_tool_installations" => {
             let tools = arg::<Vec<String>>(&args, "tools")?;
             if command == "probe_tool_installations" {
-                let reports = crate::commands::probe_tool_installations(tools)
-                    .await
-                    .map_err(RpcError::Internal)?;
+                let native_only: Option<bool> = optional_arg(&args, "nativeOnly")?;
+                let install_method: Option<crate::commands::InstallMethod> =
+                    optional_arg(&args, "installMethod")?;
+                let include_latest: Option<bool> = optional_arg(&args, "includeLatest")?;
+                let reports = crate::commands::probe_tool_installations(
+                    tools,
+                    native_only,
+                    install_method,
+                    include_latest,
+                )
+                .await
+                .map_err(RpcError::Internal)?;
                 Ok(serde_json::to_value(reports)
                     .map_err(|e| RpcError::Internal(e.to_string()))?)
             } else {
@@ -3808,6 +3827,64 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 Ok(serde_json::to_value(reports)
                     .map_err(|e| RpcError::Internal(e.to_string()))?)
             }
+        }
+        "get_install_manager_availability" => {
+            let methods = arg::<Vec<crate::commands::InstallMethod>>(&args, "methods")?;
+            let availability = crate::commands::get_install_manager_availability(methods)
+                .await
+                .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(availability)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_tool_installation_reports" => {
+            let tools = arg::<Vec<String>>(&args, "tools")?;
+            let reports = crate::commands::get_tool_installation_reports(tools)
+                .await
+                .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(reports)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_tool_installation_updates" => {
+            let tool = arg::<String>(&args, "tool")?;
+            let path: Option<std::path::PathBuf> = optional_arg(&args, "path")?;
+            let include_latest: Option<bool> = optional_arg(&args, "includeLatest")?;
+            let updates = crate::commands::get_tool_installation_updates(tool, path, include_latest)
+                .await
+                .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(updates)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_preferred_tool_installation" => {
+            let tool = arg::<String>(&args, "tool")?;
+            let preferred = crate::commands::get_preferred_tool_installation(tool)
+                .await
+                .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(preferred)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "set_preferred_tool_installation" => {
+            let tool = arg::<String>(&args, "tool")?;
+            let path: Option<String> = optional_arg(&args, "path")?;
+            let enabled: Option<bool> = optional_arg(&args, "enabled")?;
+            let preferred =
+                crate::commands::set_preferred_tool_installation(tool, path, enabled)
+                    .await
+                    .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(preferred)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_official_claude_desktop_installation" => {
+            let installation = crate::commands::get_official_claude_desktop_installation().await;
+            Ok(serde_json::to_value(installation)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_official_workbuddy_installation" => {
+            let edition: Option<crate::workbuddy_config::WorkBuddyEdition> =
+                optional_arg(&args, "edition")?;
+            let edition = edition.unwrap_or_else(crate::workbuddy_config::current_edition);
+            let installation = crate::commands::get_official_workbuddy_installation(edition).await;
+            Ok(serde_json::to_value(installation)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "webdav_test_connection" => {
             let mut settings =
@@ -4328,9 +4405,23 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         // web-fork: v4.0.50 desktop/gateway detection commands
         "is_desktop_app_installed" => {
             let app = arg::<String>(&args, "app")?;
-            let product_name = match app_type(&app)? {
-                AppType::WorkBuddy => "WorkBuddy",
-                AppType::ZCode => "ZCode",
+            let workbuddy_edition: Option<crate::workbuddy_config::WorkBuddyEdition> =
+                optional_arg(&args, "workbuddyEdition")?;
+            let installed = match app_type(&app)? {
+                AppType::WorkBuddy => {
+                    let edition = workbuddy_edition
+                        .unwrap_or_else(crate::workbuddy_config::current_edition);
+                    tokio::task::spawn_blocking(move || {
+                        crate::workbuddy_config::is_app_installed(edition)
+                    })
+                    .await
+                    .map_err(|e| RpcError::Internal(e.to_string()))?
+                }
+                AppType::ZCode => tokio::task::spawn_blocking(|| {
+                    crate::desktop_app::is_installed("ZCode")
+                })
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?,
                 other => {
                     return Err(RpcError::BadRequest(format!(
                         "{} 不支持桌面应用检测",
@@ -4338,11 +4429,6 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     )))
                 }
             };
-            let installed = tokio::task::spawn_blocking(move || {
-                crate::desktop_app::is_installed(product_name)
-            })
-            .await
-            .map_err(|e| RpcError::Internal(e.to_string()))?;
             Ok(json!(installed))
         }
         "get_agy_admin_gateway_path" => {
