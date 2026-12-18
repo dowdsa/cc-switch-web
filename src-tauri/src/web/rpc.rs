@@ -1175,6 +1175,12 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 .map_err(RpcError::Internal)?;
             Ok(json!(body))
         }
+        "fetch_modelinfo_dev" => {
+            let payload = crate::services::model_pricing::fetch_modelinfo_dev()
+                .await
+                .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(payload).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
         "diagnose_ip" => {
             let url = arg::<String>(&args, "url")?;
             let report = crate::services::ip_diagnostics::diagnose(&url)
@@ -1576,12 +1582,6 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             )?;
             Ok(json!(null))
         }
-        "update_model_pricing_batch" => {
-            let entries = arg::<Vec<ModelPricingInfo>>(&args, "entries")?;
-            let count =
-                crate::services::model_pricing::update_model_pricing_batch(&ctx.state.db, entries)?;
-            Ok(json!(count))
-        }
         "get_models_dev_sync_config" => {
             let state = crate::services::model_pricing::get_models_dev_sync_state(&ctx.state.db)?;
             Ok(serde_json::to_value(state)
@@ -1595,14 +1595,18 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             Ok(json!(null))
         }
         "record_models_dev_sync_result" => {
-            let synced_at = optional_arg::<i64>(&args, "syncedAt")?;
-            let error = optional_arg::<String>(&args, "error")?;
-            crate::services::model_pricing::record_models_dev_sync_result(
+            let expected_source: crate::services::model_pricing::ModelCatalogSource =
+                arg(&args, "expectedSource")?;
+            let force: bool = arg(&args, "force")?;
+            let result: crate::services::model_pricing::ModelsDevSyncResult =
+                arg(&args, "result")?;
+            let changed = crate::services::model_pricing::record_models_dev_sync_result(
                 &ctx.state.db,
-                synced_at,
-                error,
+                expected_source,
+                force,
+                result,
             )?;
-            Ok(json!(null))
+            Ok(json!(changed))
         }
         "check_provider_limits" => {
             // web-fork: 上游 v4.0.40 移除了数据库层的 check_provider_limits，
@@ -3076,14 +3080,19 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         }
         "restore_db_backup" => {
             let filename = arg::<String>(&args, "filename")?;
+            let state = ctx.state.clone();
             let db = ctx.state.db.clone();
             let _sync_guard = crate::services::sync_protocol::sync_mutex().lock().await;
-            let restored = tokio::task::spawn_blocking(move || {
-                db.restore_from_backup(&filename)
+            let (restored, warning) = tokio::task::spawn_blocking(move || {
+                let restored = db.restore_from_backup(&filename)?;
+                let warning = crate::commands::sync_support::post_sync_warning_from_result(Ok(
+                    crate::commands::sync_support::run_post_import_sync(&state),
+                ));
+                Ok::<_, crate::error::AppError>((restored, warning))
             })
             .await
             .map_err(|e| RpcError::Internal(format!("恢复备份失败: {e}")))??;
-            Ok(json!(restored))
+            Ok(json!({ "backupId": restored, "warning": warning }))
         }
         "rename_db_backup" => {
             let old_filename = arg::<String>(&args, "oldFilename")?;
@@ -4430,6 +4439,12 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 }
             };
             Ok(json!(installed))
+        }
+        "get_dsh_desktop_status" => {
+            let status = tokio::task::spawn_blocking(crate::dsh_config::desktop_status)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "get_agy_admin_gateway_path" => {
             let path = tokio::task::spawn_blocking(crate::agy_config::admin_gateway_path)
