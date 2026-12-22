@@ -40,6 +40,7 @@ pub struct WebCtx {
     pub claude_accounts: Arc<crate::services::claude_account::ClaudeAccountManager>,
     pub codebuddy_accounts: Arc<crate::services::codebuddy_account::CodebuddyAccountManager>,
     pub qoder_auth: crate::commands::QoderAuthState,
+    pub desktop_apps: crate::services::desktop_app::DesktopApps,
 }
 
 #[derive(Debug)]
@@ -4445,6 +4446,25 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 .await
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
             Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_desktop_app_status" => {
+            let app = arg::<String>(&args, "app")?;
+            let force_refresh = optional_arg::<bool>(&args, "forceRefresh")?.unwrap_or(false);
+            let desktop_apps = ctx.desktop_apps.clone();
+            let status = tokio::task::spawn_blocking(move || desktop_apps.status(&app, force_refresh))
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "restart_desktop_app" => {
+            let app = arg::<String>(&args, "app")?;
+            let desktop_apps = ctx.desktop_apps.clone();
+            tokio::task::spawn_blocking(move || desktop_apps.restart(&app))
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .map_err(RpcError::Internal)?;
+            Ok(Value::Null)
         }
         "get_agy_admin_gateway_path" => {
             let path = tokio::task::spawn_blocking(crate::agy_config::admin_gateway_path)
