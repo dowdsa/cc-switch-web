@@ -353,6 +353,7 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
         claude_accounts,
         codebuddy_accounts,
         qoder_auth: crate::commands::QoderAuthState::default(),
+        desktop_apps: crate::services::desktop_app::DesktopApps::default(),
     });
 
     server::serve(ctx, options).await
