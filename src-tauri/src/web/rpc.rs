@@ -954,10 +954,18 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         "search_skills_sh" => {
             let query = arg::<String>(&args, "query")?;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let result = SkillService::search_skills_sh(&query, limit, offset).await?;
+            let result = SkillService::search_skills_sh(&query, limit).await?;
             Ok(serde_json::to_value(result)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_missing_skills" => {
+            let ids = SkillService::list_missing(&ctx.state.db)?;
+            Ok(serde_json::to_value(ids).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "remove_missing_skills" => {
+            let ids = arg::<Vec<String>>(&args, "ids")?;
+            let removed = SkillService::remove_missing(&ctx.state.db, &ids)?;
+            Ok(serde_json::to_value(removed).map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "get_skills" | "get_skills_for_app" => {
             let skills = SkillService::get_all_installed(&ctx.state.db)
@@ -4100,6 +4108,15 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 Err(error) => Err(RpcError::Internal(error.message)),
             }
         }
+        "set_proxy_stack_role_bindings" => {
+            let app_str = arg::<String>(&args, "appType")?;
+            let bindings = arg::<crate::mode::state::StackRoleBindings>(&args, "bindings")?;
+            let app = require_proxy_app(&app_str)?;
+            crate::mode::controller::set_stack_role_bindings(&ctx.state, &app, bindings)
+                .await
+                .map_err(|error| RpcError::Internal(error.message))?;
+            Ok(Value::Null)
+        }
         "stream_check_provider" => {
             let app_str = arg::<String>(&args, "appType")?;
             let provider_id = arg::<String>(&args, "providerId")?;
@@ -4443,6 +4460,12 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         }
         "get_dsh_desktop_status" => {
             let status = tokio::task::spawn_blocking(crate::dsh_config::desktop_status)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_opencode_desktop_status" => {
+            let status = tokio::task::spawn_blocking(crate::opencode_config::desktop_status)
                 .await
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
             Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
