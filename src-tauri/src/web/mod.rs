@@ -331,6 +331,10 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
     let codebuddy_accounts = Arc::new(crate::services::codebuddy_account::CodebuddyAccountManager::new(
         config_dir.clone(),
     ));
+    // web-fork: Step Code 官方账号管理器
+    let stepcode_accounts = Arc::new(
+        crate::services::stepcode_account::StepCodeAccountManager::new(config_dir.clone()),
+    );
     {
         let db = state.db.clone();
         let data_dir = config_dir.clone();
@@ -354,6 +358,7 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
         codebuddy_accounts,
         qoder_auth: crate::commands::QoderAuthState::default(),
         desktop_apps: crate::services::desktop_app::DesktopApps::default(),
+        stepcode_accounts,
     });
 
     server::serve(ctx, options).await

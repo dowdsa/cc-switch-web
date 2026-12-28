@@ -41,6 +41,7 @@ pub struct WebCtx {
     pub codebuddy_accounts: Arc<crate::services::codebuddy_account::CodebuddyAccountManager>,
     pub qoder_auth: crate::commands::QoderAuthState,
     pub desktop_apps: crate::services::desktop_app::DesktopApps,
+    pub stepcode_accounts: Arc<crate::services::stepcode_account::StepCodeAccountManager>,
 }
 
 #[derive(Debug)]
@@ -148,6 +149,7 @@ fn app_config_dir_for(app: AppType) -> std::path::PathBuf {
         AppType::Codebuddy => crate::config::get_claude_config_dir(),
         AppType::ZCode => crate::config::get_claude_config_dir(),
         AppType::Qoder => crate::qoder_config::data_dir(crate::settings::QoderEdition::default()),
+        AppType::StepCode => crate::stepcode_config::get_stepcode_config_root().unwrap_or_default(),
     }
 }
 
@@ -615,6 +617,10 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 AppType::Qoder => {
                     crate::qoder_config::data_dir(crate::settings::QoderEdition::default())
                 }
+                AppType::StepCode => {
+                    crate::stepcode_config::get_stepcode_config_root()
+                        .map_err(|e| RpcError::Internal(e.to_string()))?
+                }
             };
             Ok(json!(dir.to_string_lossy().to_string()))
         }
@@ -924,7 +930,11 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "check_skill_updates" => {
-            let result = ctx.skills.check_updates_report(&ctx.state.db).await?;
+            let ids = optional_arg::<Vec<String>>(&args, "ids")?;
+            let result = ctx
+                .skills
+                .check_updates_report(&ctx.state.db, ids.as_deref())
+                .await?;
             Ok(serde_json::to_value(result)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
@@ -1364,17 +1374,22 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         }
         "workbuddy_account_live_state" => {
             let manager = workbuddy_manager();
-            let state = tokio::task::spawn_blocking(move || manager.live_state())
-                .await
-                .map_err(|e| RpcError::Internal(format!("读取 WorkBuddy 状态失败: {e}")))?;
+            let state = tokio::task::spawn_blocking(move || {
+                manager.live_state_for(crate::workbuddy_config::current_edition())
+            })
+            .await
+            .map_err(|e| RpcError::Internal(format!("读取 WorkBuddy 状态失败: {e}")))?;
             Ok(serde_json::to_value(state)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "workbuddy_account_import_current" => {
+            let edition: Option<crate::workbuddy_config::WorkBuddyEdition> =
+                optional_arg(&args, "edition")?;
+            let edition = edition.unwrap_or_else(crate::workbuddy_config::current_edition);
             let manager = workbuddy_manager();
             let result = tokio::task::spawn_blocking(move || {
-                let outcome = manager.import_current()?;
-                let current = manager.status()?.current_account_id;
+                let outcome = manager.import_current_edition(edition)?;
+                let current = manager.status_for(edition)?.current_account_id;
                 Ok(crate::web::rpc::WorkBuddyImportPayload {
                     account: crate::commands::map_workbuddy_account(
                         outcome.account,
@@ -1391,11 +1406,14 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         }
         "workbuddy_account_prepare_new_login" => {
             let reauth_account_id = optional_arg::<String>(&args, "reauthAccountId")?;
+            let edition: Option<crate::workbuddy_config::WorkBuddyEdition> =
+                optional_arg(&args, "edition")?;
+            let edition = edition.unwrap_or_else(crate::workbuddy_config::current_edition);
             let manager = workbuddy_manager();
             let captured = tokio::task::spawn_blocking(move || {
                 match reauth_account_id.as_deref() {
                     Some(account_id) => manager.prepare_reauth(account_id),
-                    None => manager.prepare_new_login(),
+                    None => manager.prepare_new_login_edition(edition),
                 }
             })
             .await
@@ -2428,12 +2446,15 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             let target_account_id = optional_arg::<String>(&args, "targetAccountId")?;
             let login_method = optional_arg::<String>(&args, "loginMethod")?
                 .unwrap_or_else(|| "device_code".to_string());
-            if login_method != "device_code" && provider != AUTH_CODEX {
+            if login_method != "device_code"
+                && !(provider == AUTH_CODEX
+                    || (provider == AUTH_STEPCODE && login_method == "browser"))
+            {
                 return Err(RpcError::BadRequest(
                     "Unsupported login method for this auth provider".into(),
                 ));
             }
-            if login_method == "browser" {
+            if login_method == "browser" && provider != AUTH_STEPCODE {
                 return Err(RpcError::BadRequest(
                     "Web 模式无法接收浏览器登录回调，请改用设备代码登录".into(),
                 ));
@@ -2511,6 +2532,27 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                         "expiresIn": start.expires_in,
                         "interval": 1,
                         "browserOpened": start.browser_opened,
+                    }));
+                }
+                AUTH_STEPCODE => {
+                    if target_account_id.is_some() {
+                        return Err(RpcError::BadRequest(
+                            "定向重新登录仅支持 Codex OAuth".into(),
+                        ));
+                    }
+                    let start = ctx
+                        .stepcode_accounts
+                        .start_login(github_domain.as_deref())
+                        .await
+                        .map_err(|e| RpcError::Internal(e.to_string()))?;
+                    return Ok(json!({
+                        "provider": provider,
+                        "deviceCode": start.flow_id,
+                        "userCode": "",
+                        "verificationUri": start.verification_uri,
+                        "expiresIn": start.expires_in,
+                        "interval": start.interval,
+                        "browserOpened": false,
                     }));
                 }
                 _ => unreachable!(),
@@ -2654,6 +2696,22 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                         None => Ok(json!(null)),
                     }
                 }
+                AUTH_STEPCODE => {
+                    let account = ctx
+                        .stepcode_accounts
+                        .poll_login(&device_code)
+                        .await
+                        .map_err(|e| RpcError::Internal(e.to_string()))?;
+                    let Some(account) = account else {
+                        return Ok(json!(null));
+                    };
+                    let current = ctx.stepcode_accounts.active_account_id().await;
+                    Ok(serde_json::to_value(crate::commands::map_stepcode_account(
+                        account,
+                        current.as_deref(),
+                    ))
+                    .map_err(|e| RpcError::Internal(e.to_string()))?)
+                }
                 _ => unreachable!(),
             }
         }
@@ -2671,6 +2729,9 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 AUTH_AGY => Ok(json!(ctx.agy.cancel_login(&device_code).await)),
                 AUTH_CLAUDE => Ok(json!(
                     ctx.claude_accounts.cancel_login(&device_code).await
+                )),
+                AUTH_STEPCODE => Ok(json!(
+                    ctx.stepcode_accounts.cancel_login(&device_code).await
                 )),
                 _ => Err(RpcError::BadRequest(
                     "登录取消仅支持 Codex OAuth".into(),
@@ -2732,6 +2793,12 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     .await
                     .map_err(RpcError::Internal)?;
                 }
+                AUTH_STEPCODE => {
+                    ctx.stepcode_accounts
+                        .remove_account(&account_id)
+                        .await
+                        .map_err(|e| RpcError::Internal(e.to_string()))?;
+                }
                 _ => unreachable!(),
             }
             Ok(json!(null))
@@ -2774,6 +2841,12 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     return Err(RpcError::BadRequest(
                         "Claude 账号通过绑定它的官方供应商卡使用".into(),
                     ));
+                }
+                AUTH_STEPCODE => {
+                    ctx.stepcode_accounts
+                        .switch_to(&account_id)
+                        .await
+                        .map_err(|e| RpcError::Internal(e.to_string()))?;
                 }
                 _ => unreachable!(),
             }
@@ -2840,6 +2913,11 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     )
                     .await
                     .map_err(RpcError::Internal)?;
+                }
+                AUTH_STEPCODE => {
+                    return Err(RpcError::BadRequest(
+                        "Step Code 账号请逐个删除".into(),
+                    ));
                 }
                 _ => unreachable!(),
             }
@@ -3294,12 +3372,12 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 .chatgpt_account_id_for_account(&id)
                 .await
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
-            let models = crate::services::codex_oauth_models::fetch_models_with_token(
+            let models = crate::services::codex_oauth_models::fetch_models_with_token_checked(
                 &token,
                 &chatgpt_account_id,
             )
             .await
-            .map_err(RpcError::Internal)?;
+            .map_err(|e| RpcError::Internal(e.into_message()))?;
             Ok(serde_json::to_value(models)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
@@ -3902,6 +3980,122 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             let edition = edition.unwrap_or_else(crate::workbuddy_config::current_edition);
             let installation = crate::commands::get_official_workbuddy_installation(edition).await;
             Ok(serde_json::to_value(installation)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "set_app_managed" => {
+            let app = arg::<String>(&args, "app")?;
+            let managed = arg::<bool>(&args, "managed")?;
+            let change = crate::commands::set_app_managed_inner(&ctx.state, app, managed)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(change)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "set_feature_enabled" => {
+            let feature = arg::<String>(&args, "feature")?;
+            let enabled = arg::<bool>(&args, "enabled")?;
+            let changed = crate::commands::set_feature_enabled_inner(&ctx.state, feature, enabled)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(changed))
+        }
+        "complete_initial_setup" => {
+            let apps = optional_arg::<Vec<String>>(&args, "apps")?;
+            let disabled_features = arg::<Vec<String>>(&args, "disabledFeatures")?;
+            let changed = crate::commands::complete_initial_setup_inner(
+                &ctx.state,
+                apps,
+                disabled_features,
+            )
+            .await
+            .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(changed))
+        }
+        "get_apps_in_use" => {
+            let db = ctx.state.db.clone();
+            let ids = tokio::task::spawn_blocking(move || crate::commands::apps_in_use(&db))
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(ids))
+        }
+        "set_stepcode_default_model" => {
+            let provider_id = arg::<String>(&args, "providerId")?;
+            let model_id = optional_arg::<String>(&args, "modelId")?;
+            let state = ctx.state.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::services::ProviderService::set_stepcode_default_model(
+                    &state,
+                    &provider_id,
+                    model_id.as_deref(),
+                )
+            })
+            .await
+            .map_err(|e| RpcError::Internal(e.to_string()))?
+            .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(true))
+        }
+        "stepcode_account_live" => {
+            let summary = ctx
+                .stepcode_accounts
+                .live_summary()
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(summary)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "stepcode_account_import_current" => {
+            let account = ctx
+                .stepcode_accounts
+                .import_current()
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            let current = Some(account.id.clone());
+            Ok(serde_json::to_value(crate::commands::map_stepcode_account(
+                account,
+                current.as_deref(),
+            ))
+            .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "stepcode_account_switch_provider" => {
+            let provider_id = arg::<String>(&args, "providerId")?;
+            crate::scope::require_enabled(&AppType::StepCode)
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            let _guard = ctx
+                .state
+                .proxy_service
+                .lock_switch_for_app(AppType::StepCode.as_str())
+                .await;
+            let provider = ctx
+                .state
+                .db
+                .get_provider_by_id(&provider_id, &AppType::StepCode)
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .ok_or_else(|| RpcError::BadRequest(format!("供应商 {provider_id} 不存在")))?;
+            if !crate::stepcode_config::is_official_provider(&provider) {
+                return Err(RpcError::BadRequest("这张卡不是 Step Code 官方登录卡".into()));
+            }
+            let account_id = crate::stepcode_config::official_account_id(&provider)
+                .ok_or_else(|| {
+                    RpcError::BadRequest(
+                        "这张卡未绑定 Step Plan 账号，请在授权中心管理账号".into(),
+                    )
+                })?;
+            ctx.stepcode_accounts
+                .switch_to(&account_id)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(account_id))
+        }
+        "stepcode_account_quota" => {
+            let account_id = arg::<String>(&args, "accountId")?;
+            let force = optional_arg::<bool>(&args, "force")?.unwrap_or(false);
+            let quota = ctx
+                .stepcode_accounts
+                .quota(&account_id, force)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(quota)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "webdav_test_connection" => {
@@ -4709,10 +4903,11 @@ const AUTH_CODEX: &str = "codex_oauth";
 const AUTH_XAI: &str = "xai_oauth";
 const AUTH_AGY: &str = "agy_oauth";
 const AUTH_CLAUDE: &str = "claude_official";
+const AUTH_STEPCODE: &str = "stepcode_oauth";
 
 fn ensure_auth_provider(provider: &str) -> Result<(), RpcError> {
     match provider {
-        AUTH_COPILOT | AUTH_CODEX | AUTH_XAI | AUTH_AGY | AUTH_CLAUDE => Ok(()),
+        AUTH_COPILOT | AUTH_CODEX | AUTH_XAI | AUTH_AGY | AUTH_CLAUDE | AUTH_STEPCODE => Ok(()),
         other => Err(RpcError::BadRequest(format!(
             "不支持的认证提供方: {other}"
         ))),
@@ -4810,6 +5005,25 @@ async fn auth_snapshot(
                 .map(|account| account_value(crate::commands::map_claude_account(account)))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok((!accounts.is_empty(), None, None, accounts))
+        }
+        AUTH_STEPCODE => {
+            let status = ctx
+                .stepcode_accounts
+                .status()
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            let current = status.current_account_id;
+            let accounts = status
+                .accounts
+                .into_iter()
+                .map(|account| {
+                    account_value(crate::commands::map_stepcode_account(
+                        account,
+                        current.as_deref(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((!accounts.is_empty(), current, None, accounts))
         }
         _ => Err(RpcError::BadRequest("不支持的认证提供方".into())),
     }
