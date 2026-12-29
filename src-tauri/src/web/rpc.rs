@@ -42,6 +42,8 @@ pub struct WebCtx {
     pub qoder_auth: crate::commands::QoderAuthState,
     pub desktop_apps: crate::services::desktop_app::DesktopApps,
     pub stepcode_accounts: Arc<crate::services::stepcode_account::StepCodeAccountManager>,
+    pub grokbuild_desktop_accounts:
+        Arc<crate::services::grokbuild_desktop_account::GrokBuildDesktopAccountManager>,
 }
 
 #[derive(Debug)]
@@ -2459,6 +2461,11 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     "Web 模式无法接收浏览器登录回调，请改用设备代码登录".into(),
                 ));
             }
+            if provider == AUTH_GROKBUILD_DESKTOP {
+                return Err(RpcError::BadRequest(
+                    "Grok Build Desktop accounts are imported from the desktop app's current sign-in".into(),
+                ));
+            }
             let response = match provider.as_str() {
                 AUTH_COPILOT => {
                     if target_account_id.is_some() {
@@ -2712,6 +2719,9 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     ))
                     .map_err(|e| RpcError::Internal(e.to_string()))?)
                 }
+                AUTH_GROKBUILD_DESKTOP => Err(RpcError::BadRequest(
+                    "Grok Build Desktop accounts are imported from the desktop app's current sign-in".into(),
+                )),
                 _ => unreachable!(),
             }
         }
@@ -2799,6 +2809,13 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                         .await
                         .map_err(|e| RpcError::Internal(e.to_string()))?;
                 }
+                AUTH_GROKBUILD_DESKTOP => {
+                    let manager = ctx.grokbuild_desktop_accounts.clone();
+                    tokio::task::spawn_blocking(move || manager.remove(&account_id))
+                        .await
+                        .map_err(|e| RpcError::Internal(e.to_string()))?
+                        .map_err(|e| RpcError::Internal(e.to_string()))?;
+                }
                 _ => unreachable!(),
             }
             Ok(json!(null))
@@ -2846,6 +2863,13 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                     ctx.stepcode_accounts
                         .switch_to(&account_id)
                         .await
+                        .map_err(|e| RpcError::Internal(e.to_string()))?;
+                }
+                AUTH_GROKBUILD_DESKTOP => {
+                    let manager = ctx.grokbuild_desktop_accounts.clone();
+                    tokio::task::spawn_blocking(move || manager.switch_to(&account_id))
+                        .await
+                        .map_err(|e| RpcError::Internal(e.to_string()))?
                         .map_err(|e| RpcError::Internal(e.to_string()))?;
                 }
                 _ => unreachable!(),
@@ -2917,6 +2941,11 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 AUTH_STEPCODE => {
                     return Err(RpcError::BadRequest(
                         "Step Code 账号请逐个删除".into(),
+                    ));
+                }
+                AUTH_GROKBUILD_DESKTOP => {
+                    return Err(RpcError::BadRequest(
+                        "Grok Build Desktop 账号请逐个删除".into(),
                     ));
                 }
                 _ => unreachable!(),
@@ -4664,6 +4693,96 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
             Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
         }
+        // web-fork: v4.0.65 Grok Build Desktop suite + usage export support
+        "get_grokbuild_desktop_status" => {
+            let status = tokio::task::spawn_blocking(crate::grok_desktop::desktop_status)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "get_grok_desktop_usage_status" => {
+            let status = tokio::task::spawn_blocking(crate::grok_desktop_usage::status)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(status).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "set_grok_desktop_usage_enabled" => {
+            let enabled = arg::<bool>(&args, "enabled")?;
+            tokio::task::spawn_blocking(move || crate::grok_desktop_usage::set_enabled(enabled))
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(json!(null))
+        }
+        "grokbuild_desktop_account_live_state" => {
+            let manager = ctx.grokbuild_desktop_accounts.clone();
+            let state = tokio::task::spawn_blocking(move || manager.live_state())
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(state).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "grokbuild_desktop_account_import_current" => {
+            let manager = ctx.grokbuild_desktop_accounts.clone();
+            let result = tokio::task::spawn_blocking(move || -> Result<crate::commands::GrokBuildDesktopImportResult, String> {
+                let outcome = manager.import_current().map_err(|e| e.to_string())?;
+                let current = manager.status().map_err(|e| e.to_string())?.current_account_id;
+                Ok(crate::commands::GrokBuildDesktopImportResult {
+                    account: crate::commands::map_grokbuild_desktop_account(
+                        outcome.account,
+                        current.as_deref(),
+                    ),
+                    created: outcome.created,
+                })
+            })
+            .await
+            .map_err(|e| RpcError::Internal(e.to_string()))?
+            .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(result).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "grokbuild_desktop_account_prepare_new_login" => {
+            let manager = ctx.grokbuild_desktop_accounts.clone();
+            let account = tokio::task::spawn_blocking(move || -> Result<Option<crate::commands::ManagedAuthAccount>, String> {
+                let captured = manager.prepare_new_login().map_err(|e| e.to_string())?;
+                Ok(captured.map(|account| {
+                    crate::commands::map_grokbuild_desktop_account(account, None)
+                }))
+            })
+            .await
+            .map_err(|e| RpcError::Internal(e.to_string()))?
+            .map_err(RpcError::Internal)?;
+            Ok(serde_json::to_value(account).map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "grokbuild_desktop_account_open_app" => {
+            crate::commands::grokbuild_desktop_account_open_app()
+                .await
+                .map_err(RpcError::BadRequest)?;
+            Ok(json!(null))
+        }
+        "retry_grok_desktop_sync" => {
+            let state = ctx.state.clone();
+            let manager = ctx.grokbuild_desktop_accounts.clone();
+            let events = ctx.events.clone();
+            let synced = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                let card = crate::commands::grok_card_in_use(&state)
+                    .filter(|card| crate::services::grokbuild_desktop_account::follows_card(card));
+                let Some(card) = card else {
+                    return Ok(false);
+                };
+                let notice = crate::services::grokbuild_desktop_account::sync_after_switch(
+                    &card,
+                    &manager,
+                );
+                let ok = notice.is_none();
+                if let Some(notice) = notice {
+                    events.publish("grokbuild-desktop-sync", notice);
+                }
+                Ok(ok)
+            })
+            .await
+            .map_err(|e| RpcError::Internal(e.to_string()))?
+            .map_err(RpcError::Internal)?;
+            Ok(json!(synced))
+        }
         "get_desktop_app_status" => {
             let app = arg::<String>(&args, "app")?;
             let force_refresh = optional_arg::<bool>(&args, "forceRefresh")?.unwrap_or(false);
@@ -4904,10 +5023,12 @@ const AUTH_XAI: &str = "xai_oauth";
 const AUTH_AGY: &str = "agy_oauth";
 const AUTH_CLAUDE: &str = "claude_official";
 const AUTH_STEPCODE: &str = "stepcode_oauth";
+const AUTH_GROKBUILD_DESKTOP: &str = "grokbuild_desktop_account";
 
 fn ensure_auth_provider(provider: &str) -> Result<(), RpcError> {
     match provider {
-        AUTH_COPILOT | AUTH_CODEX | AUTH_XAI | AUTH_AGY | AUTH_CLAUDE | AUTH_STEPCODE => Ok(()),
+        AUTH_COPILOT | AUTH_CODEX | AUTH_XAI | AUTH_AGY | AUTH_CLAUDE | AUTH_STEPCODE
+        | AUTH_GROKBUILD_DESKTOP => Ok(()),
         other => Err(RpcError::BadRequest(format!(
             "不支持的认证提供方: {other}"
         ))),
@@ -5018,6 +5139,25 @@ async fn auth_snapshot(
                 .into_iter()
                 .map(|account| {
                     account_value(crate::commands::map_stepcode_account(
+                        account,
+                        current.as_deref(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((!accounts.is_empty(), current, None, accounts))
+        }
+        AUTH_GROKBUILD_DESKTOP => {
+            let manager = ctx.grokbuild_desktop_accounts.clone();
+            let status = tokio::task::spawn_blocking(move || manager.status())
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            let current = status.current_account_id;
+            let accounts = status
+                .accounts
+                .into_iter()
+                .map(|account| {
+                    account_value(crate::commands::map_grokbuild_desktop_account(
                         account,
                         current.as_deref(),
                     ))
