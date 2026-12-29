@@ -160,6 +160,46 @@ export async function maybeOverride(
         },
       };
     }
+    case "export_usage_data": {
+      const format = textArg(args, "format") || "xlsx";
+      const scope = textArg(args, "scope") || "filtered";
+      const response = await fetch("/api/export/usage", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CC-Switch-Web": "1",
+        },
+        body: JSON.stringify({
+          format,
+          scope,
+          filters: args.filters ?? null,
+        }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => null)) as {
+          error?: { message?: string };
+        } | null;
+        throw new Error(
+          data?.error?.message ?? `导出失败 (HTTP ${response.status})`,
+        );
+      }
+      const disposition = response.headers.get("Content-Disposition") ?? "";
+      const match = /filename="?([^";]+)"?/i.exec(disposition);
+      const fallbackExt = format === "csv" ? "csv" : "xlsx";
+      const filename = match?.[1] ?? `cc-switch-usage.${fallbackExt}`;
+      downloadBlob(filename, await response.blob());
+      return {
+        handled: true,
+        value: {
+          filePath: filename,
+          format: response.headers.get("X-Export-Format") || format,
+          recordCount: Number(
+            response.headers.get("X-Export-Record-Count") || 0,
+          ),
+        },
+      };
+    }
     case "pick_directory":
     case "import_prompt_from_file":
       return { handled: true, value: null };

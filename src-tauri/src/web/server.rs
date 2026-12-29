@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -67,6 +68,7 @@ pub async fn serve(ctx: Arc<WebCtx>, options: WebOptions) -> Result<(), String> 
             post(upload_handler).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
         )
         .route("/export/sql", get(export_sql))
+        .route("/export/usage", post(export_usage))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_auth,
@@ -737,6 +739,89 @@ async fn export_sql(State(state): State<Arc<HttpState>>) -> Response {
             "internal",
             error.to_string(),
         ),
+        Err(error) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            format!("导出失败: {error}"),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct UsageExportRequest {
+    format: String,
+    scope: String,
+    #[serde(default)]
+    filters: Option<crate::services::usage_stats::LogFilters>,
+}
+
+static USAGE_EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+async fn export_usage(
+    State(state): State<Arc<HttpState>>,
+    Json(body): Json<UsageExportRequest>,
+) -> Response {
+    use crate::services::usage_export::{UsageExportFormat, UsageExportSpec};
+
+    let spec = match UsageExportSpec::new(&body.format, &body.scope, body.filters) {
+        Ok(spec) => spec,
+        Err(error) => {
+            return json_error(StatusCode::BAD_REQUEST, "bad_request", error.to_string())
+        }
+    };
+    let file_name = spec.default_file_name(chrono::Local::now());
+    let export_format = spec.format;
+    let extension = export_format.extension();
+    let content_type = match export_format {
+        UsageExportFormat::Xlsx => {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        }
+        UsageExportFormat::Csv => "text/csv; charset=utf-8",
+    };
+    let db = state.ctx.state.db.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64), crate::error::AppError> {
+        let dir = std::env::temp_dir().join("cc-switch-web-exports");
+        std::fs::create_dir_all(&dir).map_err(|e| crate::error::AppError::io(&dir, e))?;
+        let seq = USAGE_EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(
+            "ccsw-export-{}-{seq}.{extension}",
+            std::process::id()
+        ));
+        let outcome = crate::services::usage_export::export_usage_data(&db, &path, &spec)?;
+        let bytes = std::fs::read(&path).map_err(|e| crate::error::AppError::io(&path, e))?;
+        let _ = std::fs::remove_file(&path);
+        Ok((bytes, outcome.record_count))
+    })
+    .await;
+    match result {
+        Ok(Ok((bytes, count))) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            if let Ok(value) = HeaderValue::from_str(&format!(
+                "attachment; filename=\"{file_name}\""
+            )) {
+                headers.insert(header::CONTENT_DISPOSITION, value);
+            }
+            headers.insert(
+                header::HeaderName::from_static("x-export-format"),
+                HeaderValue::from_static(export_format.as_str()),
+            );
+            if let Ok(value) = HeaderValue::from_str(&count.to_string()) {
+                headers.insert(
+                    header::HeaderName::from_static("x-export-record-count"),
+                    value,
+                );
+            }
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Ok(Err(error)) => {
+            let status = if matches!(error, crate::error::AppError::InvalidInput(_) | crate::error::AppError::Message(_) | crate::error::AppError::Config(_)) {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            json_error(status, "export_failed", error.to_string())
+        }
         Err(error) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

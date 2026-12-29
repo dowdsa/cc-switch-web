@@ -1,6 +1,6 @@
 [package]
 name = "cc-switch"
-version = "4.0.64"
+version = "4.0.65"
 description = "All-in-One Assistant for Claude Code, Codex, Gemini CLI & more AI coding tools"
 authors = ["Jason Young"]
 license = "MIT"
@@ -69,7 +69,7 @@ axum = "0.7"
 tower = "0.4"
 tower-http = { version = "0.6", optional = true, default-features = false, features = ["fs"] }
 hyper = { version = "1.0", features = ["full"] }
-hyper-util = { version = "0.1", features = ["tokio", "http1", "client-legacy"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1", "client-legacy", "client-proxy-system"] }
 hyper-rustls = { version = "0.27", features = ["http1", "tls12", "ring", "webpki-tokio"] }
 rust-embed = { version = "8", optional = true, default-features = false, features = ["debug-embed", "compression", "mime-guess"] }
 mime_guess = { version = "2", optional = true }

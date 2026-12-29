@@ -335,6 +335,11 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
     let stepcode_accounts = Arc::new(
         crate::services::stepcode_account::StepCodeAccountManager::new(config_dir.clone()),
     );
+    let grokbuild_desktop_accounts = Arc::new(
+        crate::services::grokbuild_desktop_account::GrokBuildDesktopAccountManager::new(
+            config_dir.clone(),
+        ),
+    );
     {
         let db = state.db.clone();
         let data_dir = config_dir.clone();
@@ -359,6 +364,7 @@ async fn run_server(options: WebOptions) -> Result<(), String> {
         qoder_auth: crate::commands::QoderAuthState::default(),
         desktop_apps: crate::services::desktop_app::DesktopApps::default(),
         stepcode_accounts,
+        grokbuild_desktop_accounts,
     });
 
     server::serve(ctx, options).await
