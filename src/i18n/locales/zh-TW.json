@@ -1065,6 +1065,7 @@
     "upToDate": "已是最新",
     "portableMode": "目前為可攜版，更新需手動下載。",
     "portableUpdateHint": "可攜版：點擊上方按鈕會下載新版壓縮檔，解壓後覆蓋原本的 cc-switch.exe 即可。設定和資料保存在使用者目錄下的 .cc-switch，不會因覆蓋而遺失。",
+    "webUpdateHint": "Web 版由伺服器部署更新：在伺服器上重新執行一鍵安裝腳本，完成後重新整理本頁面即可。點擊上方按鈕可開啟發布頁面查看詳情。",
     "updateAvailable": "檢測到新版本：{{version}}",
     "updateFailed": "更新安裝失敗，已嘗試開啟下載頁面。",
     "checkUpdateFailed": "檢查更新失敗，請稍後重試。",

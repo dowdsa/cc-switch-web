@@ -1065,6 +1065,7 @@
     "upToDate": "Güncel",
     "portableMode": "Taşınabilir mod: Güncellemeler manuel olarak indirilmeyi gerektirir.",
     "portableUpdateHint": "Taşınabilir modda yukarıdaki düğme yeni ZIP dosyasını indirir. ZIP'i açıp mevcut cc-switch.exe dosyasını yenisiyle değiştirin. Ayarlarınız ve verileriniz kullanıcı klasörünüzdeki .cc-switch dizininde bulunur ve etkilenmez.",
+    "webUpdateHint": "Web sürümü sunucuda güncellenir: sunucuda tek satırlık kurulum betiğini yeniden çalıştırın ve bu sayfayı yenileyin. Üstteki düğme sürüm sayfasını açar.",
     "updateAvailable": "Yeni sürüm mevcut: {{version}}",
     "updateFailed": "Güncelleme yüklemesi başarısız oldu, indirme sayfası açılmaya çalışıldı.",
     "checkUpdateFailed": "Güncellemeler kontrol edilemedi. Lütfen daha sonra tekrar deneyin.",

@@ -2,8 +2,8 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, State};
@@ -77,6 +77,7 @@ pub async fn serve(ctx: Arc<WebCtx>, options: WebOptions) -> Result<(), String> 
     let public = Router::new()
         .route("/health", get(health))
         .route("/meta", get(meta))
+        .route("/update/check", get(update_check))
         .route("/auth/status", get(auth_status))
         .route("/auth/setup", post(setup))
         .route("/auth/login", post(login));
@@ -482,6 +483,164 @@ async fn meta(
         payload["configDir"] = json!(state.ctx.config_dir.display().to_string());
     }
     Json(payload).into_response()
+}
+
+const UPDATE_RELEASE_CACHE_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Clone)]
+struct LatestWebRelease {
+    version: String,
+    notes: Option<String>,
+    published_at: Option<String>,
+    release_url: String,
+}
+
+static UPDATE_RELEASE_CACHE: LazyLock<Mutex<Option<(Instant, LatestWebRelease)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn version_from_web_tag(tag: &str) -> Option<String> {
+    let trimmed = tag.trim();
+    let stripped = trimmed.strip_prefix("web-").unwrap_or(trimmed);
+    let version = stripped.strip_prefix('v').unwrap_or(stripped);
+    if version.is_empty() || !version.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    if !version
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+    {
+        return None;
+    }
+    Some(version.to_string())
+}
+
+fn parse_version_parts(version: &str) -> Option<Vec<u64>> {
+    let core = version.trim().trim_start_matches('v');
+    let core = core.split(['-', '+']).next().unwrap_or(core);
+    if core.is_empty() {
+        return None;
+    }
+    core.split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn compare_version_parts(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let a = parse_version_parts(a)?;
+    let b = parse_version_parts(b)?;
+    let len = a.len().max(b.len());
+    for index in 0..len {
+        let x = a.get(index).copied().unwrap_or(0);
+        let y = b.get(index).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => continue,
+            ord => return Some(ord),
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
+}
+
+fn release_from_json(value: &Value, release_url_prefix: &str) -> Option<LatestWebRelease> {
+    let tag = value.get("tag_name")?.as_str()?;
+    let version = version_from_web_tag(tag)?;
+    let notes = value
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|body| !body.trim().is_empty())
+        .map(str::to_string);
+    let published_at = value
+        .get("published_at")
+        .or_else(|| value.get("created_at"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let release_url = value
+        .get("html_url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{release_url_prefix}/{tag}"));
+    Some(LatestWebRelease {
+        version,
+        notes,
+        published_at,
+        release_url,
+    })
+}
+
+async fn fetch_latest_web_release() -> Option<LatestWebRelease> {
+    {
+        let guard = UPDATE_RELEASE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((fetched_at, release)) = guard.as_ref() {
+            if fetched_at.elapsed() < UPDATE_RELEASE_CACHE_TTL {
+                return Some(release.clone());
+            }
+        }
+    }
+
+    let sources = [
+        (
+            "https://api.github.com/repos/dowdsa/cc-switch-web/releases/latest",
+            "https://github.com/dowdsa/cc-switch-web/releases/tag",
+        ),
+        (
+            "https://gitee.com/api/v5/repos/lian-haoxiong/cc-switch-web/releases/latest",
+            "https://gitee.com/lian-haoxiong/cc-switch-web/releases/tag",
+        ),
+    ];
+
+    for (url, release_url_prefix) in sources {
+        let client = crate::proxy::http_client::get_for_url(url);
+        let Ok(response) = client
+            .get(url)
+            .header("User-Agent", "cc-switch-web")
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(value) = response.json::<Value>().await else {
+            continue;
+        };
+        if let Some(release) = release_from_json(&value, release_url_prefix) {
+            let mut guard = UPDATE_RELEASE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = Some((Instant::now(), release.clone()));
+            return Some(release);
+        }
+    }
+    None
+}
+
+async fn update_check() -> Response {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    match fetch_latest_web_release().await {
+        Some(release) => {
+            let available = compare_version_parts(&release.version, &current_version)
+                .is_some_and(|ord| ord == std::cmp::Ordering::Greater);
+            Json(json!({
+                "currentVersion": current_version,
+                "latestVersion": release.version,
+                "available": available,
+                "notes": release.notes,
+                "publishedAt": release.published_at,
+                "releaseUrl": release.release_url,
+            }))
+            .into_response()
+        }
+        None => json_error(
+            StatusCode::BAD_GATEWAY,
+            "update_check_failed",
+            "无法检查更新：无法访问发布源",
+        ),
+    }
 }
 
 #[derive(Deserialize)]
@@ -961,4 +1120,68 @@ fn build_csp(index_path: &Path) -> Option<String> {
          frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         script_sources.join(" ")
     ))
+}
+
+#[cfg(test)]
+mod update_check_tests {
+    use super::*;
+
+    #[test]
+    fn parses_web_release_tags() {
+        assert_eq!(
+            version_from_web_tag("web-v4.0.65").as_deref(),
+            Some("4.0.65")
+        );
+        assert_eq!(version_from_web_tag("v4.0.23").as_deref(), Some("4.0.23"));
+        assert!(version_from_web_tag("latest").is_none());
+        assert!(version_from_web_tag("web-v").is_none());
+    }
+
+    #[test]
+    fn compares_numeric_version_parts() {
+        assert_eq!(
+            compare_version_parts("4.0.10", "4.0.9"),
+            Some(std::cmp::Ordering::Greater)
+        );
+        assert_eq!(
+            compare_version_parts("4.0.65", "4.0.65"),
+            Some(std::cmp::Ordering::Equal)
+        );
+        assert_eq!(
+            compare_version_parts("4.1.0", "4.0.99"),
+            Some(std::cmp::Ordering::Greater)
+        );
+        assert_eq!(
+            compare_version_parts("4.0.65-beta.1", "4.0.65"),
+            Some(std::cmp::Ordering::Equal)
+        );
+    }
+
+    #[test]
+    fn reads_release_json_with_url_fallback() {
+        let github = json!({
+            "tag_name": "web-v4.0.65",
+            "body": "notes",
+            "published_at": "2026-12-29T01:40:55Z",
+            "html_url": "https://github.com/dowdsa/cc-switch-web/releases/tag/web-v4.0.65"
+        });
+        let release = release_from_json(&github, "https://fallback/tag").unwrap();
+        assert_eq!(release.version, "4.0.65");
+        assert_eq!(release.notes.as_deref(), Some("notes"));
+        assert_eq!(
+            release.release_url,
+            "https://github.com/dowdsa/cc-switch-web/releases/tag/web-v4.0.65"
+        );
+
+        let gitee = json!({
+            "tag_name": "web-v4.0.65",
+            "created_at": "2026-12-29T09:41:13+08:00",
+            "html_url": null
+        });
+        let release = release_from_json(&gitee, "https://gitee.com/x/releases/tag").unwrap();
+        assert_eq!(
+            release.release_url,
+            "https://gitee.com/x/releases/tag/web-v4.0.65"
+        );
+    }
 }

@@ -7,6 +7,7 @@ export interface UpdateInfo {
   availableVersion: string;
   notes?: string;
   pubDate?: string;
+  releaseUrl?: string;
 }
 
 /** 自动更新在后台下好、等用户确认安装的版本（后端 `app_update::ReadyUpdate`）。 */
@@ -43,6 +44,12 @@ export async function getCurrentVersion(): Promise<string> {
   }
 }
 
+function readUpdateString(value: unknown, key: string): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const candidate = (value as Record<string, unknown>)[key];
+  return typeof candidate === "string" ? candidate : undefined;
+}
+
 export async function checkForUpdate(
   opts: CheckOptions = {},
 ): Promise<
@@ -52,7 +59,7 @@ export async function checkForUpdate(
   const { check } = await import("@tauri-apps/plugin-updater");
 
   const currentVersion = await getCurrentVersion();
-  const update = await check({ timeout: opts.timeout ?? 30000 } as any);
+  const update = await check({ timeout: opts.timeout ?? 30000 });
 
   if (!update) {
     return { status: "up-to-date" };
@@ -60,9 +67,11 @@ export async function checkForUpdate(
 
   const info: UpdateInfo = {
     currentVersion,
-    availableVersion: (update as any).version ?? "",
-    notes: (update as any).notes,
-    pubDate: (update as any).date,
+    availableVersion: readUpdateString(update, "version") ?? "",
+    notes:
+      readUpdateString(update, "notes") ?? readUpdateString(update, "body"),
+    pubDate: readUpdateString(update, "date"),
+    releaseUrl: readUpdateString(update, "releaseUrl"),
   };
 
   return { status: "available", info };

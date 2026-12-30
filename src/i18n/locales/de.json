@@ -1065,6 +1065,7 @@
     "upToDate": "Auf dem neuesten Stand",
     "portableMode": "Portabler Modus: Updates müssen manuell heruntergeladen werden.",
     "portableUpdateHint": "Portabler Modus: Die Schaltfläche oben lädt das neue ZIP herunter. Entpacken Sie es und ersetzen Sie Ihre vorhandene cc-switch.exe. Ihre Einstellungen und Daten liegen in .cc-switch in Ihrem Benutzerordner und sind nicht betroffen.",
+    "webUpdateHint": "Die Web-Edition wird auf dem Server aktualisiert: Führen Sie das Ein-Zeilen-Installationsskript auf dem Server erneut aus und laden Sie diese Seite neu. Mit der Schaltfläche oben öffnen Sie die Release-Seite.",
     "updateAvailable": "Neue Version verfügbar: {{version}}",
     "updateFailed": "Die Update-Installation ist fehlgeschlagen, es wurde versucht, die Download-Seite zu öffnen.",
     "checkUpdateFailed": "Die Suche nach Updates ist fehlgeschlagen, bitte versuchen Sie es später erneut.",

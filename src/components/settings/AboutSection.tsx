@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { getVersion } from "@tauri-apps/api/app";
+import { isTauri } from "@tauri-apps/api/core";
 import { providersApi, settingsApi } from "@/lib/api";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { Badge } from "@/components/ui/badge";
@@ -137,6 +138,14 @@ export function AboutSection({
           ? `v${targetVersion}`
           : "";
 
+      if (!isTauri()) {
+        const fallback = displayVersion
+          ? `https://github.com/dowdsa/cc-switch-web/releases/tag/web-${displayVersion}`
+          : "https://github.com/dowdsa/cc-switch-web/releases";
+        await settingsApi.openExternal(updateInfo?.releaseUrl ?? fallback);
+        return;
+      }
+
       if (!displayVersion) {
         await settingsApi.openExternal(
           "https://github.com/farion1231/cc-switch/releases",
@@ -151,7 +160,7 @@ export function AboutSection({
       console.error("[AboutSection] Failed to open release notes", error);
       toast.error(t("settings.openReleaseNotesFailed"));
     }
-  }, [t, updateInfo?.availableVersion, version]);
+  }, [t, updateInfo?.availableVersion, updateInfo?.releaseUrl, version]);
 
   const handleOpenGithub = useCallback(() => {
     void settingsApi.openExternal("https://github.com/farion1231/cc-switch");
@@ -168,6 +177,20 @@ export function AboutSection({
 
   const handleCheckUpdate = useCallback(async () => {
     if (hasUpdate) {
+      if (!isTauri()) {
+        // Web 版由服务器部署：不在浏览器里“安装”，打开对应发布页查看升级方式
+        const url =
+          updateInfo?.releaseUrl ??
+          "https://github.com/dowdsa/cc-switch-web/releases";
+        try {
+          await settingsApi.openExternal(url);
+        } catch (error) {
+          console.error("[AboutSection] Failed to open update page", error);
+          toast.error(t("settings.openReleaseNotesFailed"));
+        }
+        return;
+      }
+
       if (isPortable) {
         try {
           await settingsApi.openPortableUpdateDownload(
@@ -225,6 +248,7 @@ export function AboutSection({
     resetDismiss,
     t,
     updateInfo?.availableVersion,
+    updateInfo?.releaseUrl,
   ]);
 
   const displayVersion = version ?? t("common.unknown");
@@ -307,6 +331,9 @@ export function AboutSection({
           )}
           {isPortable && (
             <p className="text-fg-2">{t("settings.portableUpdateHint")}</p>
+          )}
+          {!isTauri() && (
+            <p className="text-fg-2">{t("settings.webUpdateHint")}</p>
           )}
           {/* 开关开着时说明后台下载到哪一步了，不然看上去和没开一样 */}
           {autoUpdateEnabled && autoUpdateSupported && !isPortable && (

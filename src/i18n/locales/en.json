@@ -1065,6 +1065,7 @@
     "upToDate": "Up to Date",
     "portableMode": "Portable mode: updates require manual download.",
     "portableUpdateHint": "Portable mode: the button above downloads the new zip. Extract it and replace your existing cc-switch.exe. Your settings and data live in .cc-switch under your user folder and are not affected.",
+    "webUpdateHint": "Web edition updates are deployed on the server: re-run the one-line install script on the server and refresh this page. Click the button above to open the release page.",
     "updateAvailable": "New version available: {{version}}",
     "updateFailed": "Update installation failed, attempted to open download page.",
     "checkUpdateFailed": "Failed to check for updates, please try again later.",
