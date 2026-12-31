@@ -1168,20 +1168,53 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
             Ok(json!(normalized))
         }
         "get_privacy_filter_config" => {
-            let config = ctx.state.db.get_privacy_filter_config()?;
+            let mut config = ctx.state.db.get_privacy_filter_config()?;
+            crate::proxy::privacy_filter::normalize_config(&mut config);
             Ok(serde_json::to_value(config)
                 .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "set_privacy_filter_config" => {
-            let config = arg::<crate::proxy::types::PrivacyFilterConfig>(&args, "config")?;
+            let mut config = arg::<crate::proxy::types::PrivacyFilterConfig>(&args, "config")?;
+            crate::proxy::privacy_filter::normalize_config(&mut config);
+            let errors = crate::proxy::privacy_filter::validate_config(&config);
+            if let Some(first) = errors.first() {
+                return Err(RpcError::BadRequest(format!(
+                    "{}: {}",
+                    first.rule_id, first.message
+                )));
+            }
             ctx.state
                 .db
                 .set_privacy_filter_config(&config)
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
             if config.enabled {
-                std::thread::spawn(crate::proxy::privacy_filter::warm_up);
+                std::thread::spawn(move || {
+                    crate::proxy::privacy_filter::warm_up_with_config(config);
+                });
             }
             Ok(json!(true))
+        }
+        "get_privacy_filter_builtin_rules" => {
+            let rules = tokio::task::spawn_blocking(crate::proxy::privacy_filter::builtin_rules)
+                .await
+                .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(rules)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
+        }
+        "preview_privacy_filter" => {
+            let config = arg::<crate::proxy::types::PrivacyFilterConfig>(&args, "config")?;
+            let sample_text = arg::<String>(&args, "sampleText")?;
+            let language = optional_arg::<String>(&args, "language")?;
+            let result = tokio::task::spawn_blocking(move || {
+                let lang = language.unwrap_or_else(crate::tray::tray_language);
+                let placeholders =
+                    crate::proxy::privacy_filter::Placeholders::for_language(&lang);
+                crate::proxy::privacy_filter::preview(&config, &sample_text, placeholders)
+            })
+            .await
+            .map_err(|e| RpcError::Internal(e.to_string()))?;
+            Ok(serde_json::to_value(result)
+                .map_err(|e| RpcError::Internal(e.to_string()))?)
         }
         "fetch_exchange_rates" => {
             let rates = crate::services::exchange_rates::fetch_usd_rates()
@@ -2032,9 +2065,11 @@ pub async fn dispatch(ctx: &WebCtx, command: &str, args: Value) -> Result<Value,
         }
         "get_circuit_breaker_stats" => Ok(json!(null)),
         "restart_codex_app_server_daemon" => {
-            let outcome = crate::services::provider::codex_direct::off_runtime(
-                crate::services::provider::codex_client_catalog::restart_daemon,
-            )
+            let outcome = crate::services::provider::codex_direct::off_runtime(|| {
+                crate::services::provider::codex_client_catalog::restart_daemon(
+                    &crate::live::engine::DeviceStore::for_device(),
+                )
+            })
             .await
             .map_err(|e| RpcError::Internal(e.to_string()))?;
             Ok(serde_json::to_value(outcome)
@@ -5180,14 +5215,22 @@ async fn import_deeplink_unified(
 
     match request.resource.as_str() {
         "provider" => {
-            let provider_id = import_provider_from_deeplink(&ctx.state, request)
+            let imported = import_provider_from_deeplink(&ctx.state, request)
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
-            Ok(json!({ "type": "provider", "id": provider_id }))
+            Ok(json!({
+                "type": "provider",
+                "id": imported.id,
+                "activationError": imported.activation_error,
+            }))
         }
         "prompt" => {
-            let prompt_id = import_prompt_from_deeplink(&ctx.state, request)
+            let imported = import_prompt_from_deeplink(&ctx.state, request)
                 .map_err(|e| RpcError::Internal(e.to_string()))?;
-            Ok(json!({ "type": "prompt", "id": prompt_id }))
+            Ok(json!({
+                "type": "prompt",
+                "id": imported.id,
+                "activationError": imported.activation_error,
+            }))
         }
         "mcp" => {
             let result = import_mcp_from_deeplink(&ctx.state, request)
